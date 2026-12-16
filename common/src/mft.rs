@@ -167,19 +167,135 @@ pub fn human(b: u64) -> String {
     format!("{v:.1} {}", ["B", "KB", "MB", "GB", "TB"][i])
 }
 
-/// Bytes under every record (a folder = everything below it), summed up the parent chain. Skips root and $BadClus.
+/// Bytes under every record (a folder = everything below it). Normal trees are aggregated from leaves upward;
+/// malformed cycles or unusually deep trees use the bounded parent walk. Skips root and $BadClus.
 pub fn totals(recs: &HashMap<u32, Rec>, logical: bool) -> HashMap<u32, u64> {
+    let mut tot = HashMap::with_capacity(recs.len());
+    let mut children: HashMap<u32, (usize, usize)> = HashMap::with_capacity(recs.len() / 16);
+    for (&id, r) in recs {
+        let s = if logical { r.logical } else { r.alloc };
+        if s != 0 && id != ROOT && id != 8 { // 8 = $BadClus, a sparse file that claims the whole volume
+            *tot.entry(id).or_default() += s;
+        }
+        if id != ROOT && r.parent != ROOT && recs.contains_key(&r.parent) {
+            children.entry(r.parent).or_default().0 += 1;
+        }
+    }
+
+    let mut ready = Vec::with_capacity(recs.len());
+    for &id in recs.keys() {
+        if id != ROOT && !children.contains_key(&id) {
+            ready.push(id);
+        }
+    }
+    let (mut next, mut processed) = (0, 0);
+    while next < ready.len() {
+        let id = ready[next];
+        next += 1;
+        processed += 1;
+        let depth = children.get(&id).map_or(0, |state| state.1);
+        if depth >= 128 {
+            return bounded_totals(recs, logical);
+        }
+
+        let r = &recs[&id];
+        let size = tot.get(&id).copied().unwrap_or(0);
+        if r.parent == ROOT {
+            *tot.entry(ROOT).or_default() += size;
+        } else if recs.contains_key(&r.parent) {
+            *tot.entry(r.parent).or_default() += size;
+            let Some(state) = children.get_mut(&r.parent) else {
+                return bounded_totals(recs, logical);
+            };
+            state.1 = state.1.max(depth + 1);
+            state.0 -= 1;
+            if state.0 == 0 {
+                ready.push(r.parent);
+            }
+        } else {
+            *tot.entry(r.parent).or_default() += size;
+        }
+    }
+    let expected = recs.len() - if recs.contains_key(&ROOT) { 1 } else { 0 };
+    if processed != expected {
+        return bounded_totals(recs, logical);
+    }
+    tot
+}
+
+fn bounded_totals(recs: &HashMap<u32, Rec>, logical: bool) -> HashMap<u32, u64> {
     let mut tot: HashMap<u32, u64> = HashMap::new();
     for (&id, r) in recs {
         let s = if logical { r.logical } else { r.alloc };
-        if s == 0 || id == ROOT || id == 8 { continue; } // 8 = $BadClus, a sparse file that claims the whole volume
+        if s == 0 || id == ROOT || id == 8 { continue; }
         *tot.entry(id).or_default() += s;
         let mut p = r.parent;
-        for _ in 0..128 { // the cap also breaks parent cycles
+        for _ in 0..128 {
             *tot.entry(p).or_default() += s;
             if p == ROOT { break; }
             p = match recs.get(&p) { Some(x) => x.parent, None => break };
         }
     }
     tot
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(parent: u32, alloc: u64, logical: u64) -> Rec {
+        Rec { parent, name: String::new(), dir: false, alloc, logical }
+    }
+
+    fn reference(recs: &HashMap<u32, Rec>, logical: bool) -> HashMap<u32, u64> {
+        let mut tot = HashMap::new();
+        for (&id, r) in recs {
+            let s = if logical { r.logical } else { r.alloc };
+            if s == 0 || id == ROOT || id == 8 { continue; }
+            *tot.entry(id).or_default() += s;
+            let mut p = r.parent;
+            for _ in 0..128 {
+                *tot.entry(p).or_default() += s;
+                if p == ROOT { break; }
+                p = match recs.get(&p) { Some(x) => x.parent, None => break };
+            }
+        }
+        tot
+    }
+
+    #[test]
+    fn totals_aggregate_nested_records_and_exclude_badclus_size() {
+        let recs = HashMap::from([
+            (ROOT, rec(ROOT, 0, 0)),
+            (10, rec(ROOT, 0, 0)),
+            (11, rec(10, 10, 100)),
+            (12, rec(10, 20, 200)),
+            (13, rec(11, 5, 50)),
+            (8, rec(ROOT, 1_000, 1_000)),
+            (14, rec(8, 7, 70)),
+        ]);
+        assert_eq!(totals(&recs, false), reference(&recs, false));
+        assert_eq!(totals(&recs, true), reference(&recs, true));
+        assert_eq!(totals(&recs, false)[&ROOT], 42);
+        assert_eq!(totals(&recs, false)[&10], 35);
+        assert_eq!(totals(&recs, false)[&8], 7);
+    }
+
+    #[test]
+    fn totals_preserve_bounded_behavior_for_cycles_and_deep_trees() {
+        let cycle = HashMap::from([(ROOT, rec(ROOT, 0, 0)), (10, rec(11, 3, 3)), (11, rec(10, 5, 5))]);
+        assert_eq!(totals(&cycle, false), reference(&cycle, false));
+
+        let mut deep = HashMap::from([(ROOT, rec(ROOT, 0, 0))]);
+        for id in 100..=230 {
+            deep.insert(id, rec(if id == 100 { ROOT } else { id - 1 }, 1, 1));
+        }
+        assert_eq!(totals(&deep, false), reference(&deep, false));
+
+        let mut dangling = HashMap::new();
+        for id in 100..=228 {
+            dangling.insert(id, rec(if id == 100 { 999 } else { id - 1 }, 1, 1));
+        }
+        assert_eq!(totals(&dangling, false), reference(&dangling, false));
+    }
 }

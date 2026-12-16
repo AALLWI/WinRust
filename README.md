@@ -222,7 +222,7 @@ Result: `target\release\plugin-launcher.exe`, with every plugin inside. Close a 
 |---|---|
 | `build-all.ps1` | everything: plugins → `payload\` → installer |
 | `build-plugins.ps1` | plugins only → `payload\` (no installer rebuild) |
-| `update-plugin.ps1 <plugin>` | rebuild and reinstall one installed plugin without rebuilding the installer (asks for admin via UAC) |
+| `update-plugin.ps1 <plugin>` | rebuild plugins, build a developer-only launcher that reads `payload\`, and reinstall one plugin (asks for admin via UAC) |
 | `user-mode.ps1`, `dev-update.ps1` | developer mode: run topbar, rust-explorer, rs-shell and reshell from `%LOCALAPPDATA%` on top of Explorer, swap them without admin |
 | `bench.ps1` | the search and Task Manager benchmark |
 | `publish.ps1`, `release.ps1` | commit and push; GitHub release with `WinRust.exe` |
@@ -233,7 +233,7 @@ From a terminal **with administrator rights**:
 plugin-launcher list
 plugin-launcher install <plugin>... --yes (one or more names, or `all` for the default components; without --yes it only prints warnings)
 plugin-launcher install <plugin>...|all --dry-run --json
-plugin-launcher update <plugin>|all        (reinstall from payload\ next to the exe)
+plugin-launcher update <plugin>|all        (packaged builds use embedded plugins; developer builds use repo payload\)
 plugin-launcher uninstall <plugin>
 plugin-launcher rollback --yes           (remove everything)
 plugin-launcher try [minutes]            (the bar for 15 min from a temporary folder, then everything as it was)
